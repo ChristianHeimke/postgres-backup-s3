@@ -2,12 +2,12 @@
 
 set -eu
 
-if [ "$S3_S3V4" = "yes" ]; then
-  aws configure set default.s3.signature_version s3v4
-fi
+cd "$(dirname "$0")"
 
-if [ -z "$SCHEDULE" ]; then
-  sh backup.sh
+if [ -z "${SCHEDULE:-}" ]; then
+  # One-shot mode (e.g. Kubernetes CronJob): the exit code of backup.sh is the
+  # exit code of the container, so a failed backup or uptime ping fails the job.
+  exec sh backup.sh
 else
   exec go-cron "$SCHEDULE" /bin/sh backup.sh
 fi

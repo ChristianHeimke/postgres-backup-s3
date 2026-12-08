@@ -3,14 +3,16 @@
 set -eu
 set -o pipefail
 
-source ./env.sh
+. "$(dirname "$0")/env.sh"
+
+cd "$RUN_DIR"
 
 echo "Creating backup of $POSTGRES_DATABASE database..."
 pg_dump --format=custom \
-        -h $POSTGRES_HOST \
-        -p $POSTGRES_PORT \
-        -U $POSTGRES_USER \
-        -d $POSTGRES_DATABASE \
+        -h "$POSTGRES_HOST" \
+        -p "$POSTGRES_PORT" \
+        -U "$POSTGRES_USER" \
+        -d "$POSTGRES_DATABASE" \
         $PGDUMP_EXTRA_OPTS \
         > db.dump
 
@@ -22,8 +24,8 @@ s3_uri_base="s3://${S3_BUCKET}/${S3_PREFIX}/${POSTGRES_DATABASE}_${timestamp}.du
 
 if [ -n "$GPG_PUBLIC_KEY" ]; then
   echo "Encrypting backup..."
-  gpg --import $GPG_PUBLIC_KEY
-  gpg --always-trust --encrypt --recipient webmaster@fodjan.de db.dump
+  gpg --batch --import "$GPG_PUBLIC_KEY"
+  gpg --batch --always-trust --encrypt --recipient webmaster@fodjan.de db.dump
 
   encrypted_backup_size=$(du -h db.dump.gpg | cut -f1)
   echo "Encrypted backup created: size = $encrypted_backup_size"
@@ -37,7 +39,6 @@ else
 fi
 
 echo "Uploading backup to $S3_BUCKET..."
-aws configure set default.s3.disable_multipart_trailing_checksum true
 aws $aws_args s3 cp "$local_file" "$s3_uri"
 
 rm "$local_file"
@@ -60,5 +61,17 @@ if [ -n "$BACKUP_KEEP_DAYS" ]; then
 fi
 
 if [ -n "$PING_UPTIME_URL" ]; then
-  wget --spider $PING_UPTIME_URL >/dev/null 2>&1
+  # Only log scheme and host: the path usually contains the heartbeat token.
+  ping_target=$(printf '%s' "$PING_UPTIME_URL" | sed -E 's#^([A-Za-z]+://[^/?#]+).*#\1/...#')
+  echo "Pinging uptime monitor $ping_target ..."
+  ping_rc=0
+  ping_output=$(wget -q --spider -T "${PING_TIMEOUT:-30}" "$PING_UPTIME_URL" 2>&1) || ping_rc=$?
+  if [ "$ping_rc" -eq 0 ]; then
+    echo "Uptime ping succeeded."
+  else
+    echo "Uptime ping FAILED (wget exit code $ping_rc): $ping_output" >&2
+    exit "$ping_rc"
+  fi
+else
+  echo "PING_UPTIME_URL not set, skipping uptime ping."
 fi

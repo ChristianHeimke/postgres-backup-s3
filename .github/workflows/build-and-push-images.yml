@@ -3,6 +3,7 @@ name: build and push images
 on:
   push:
     branches: ["master"]
+    tags: ["v*"]
   schedule:
     - cron: "0 1 * * *"
   workflow_dispatch:
@@ -14,35 +15,73 @@ jobs:
     strategy:
       matrix:
         include:
-          - { postgres: 12, alpine: "3.12" }
-          - { postgres: 13, alpine: "3.14" }
-          - { postgres: 14, alpine: "3.16" }
-          - { postgres: 15, alpine: "3.17" }
+          # Use the newest Alpine release that still ships postgresql<N>-client.
+          # Postgres 14 is only available up to Alpine 3.20 (EOL since 2026-04).
+          - { postgres: 14, alpine: "3.20" }
+          - { postgres: 15, alpine: "3.22" }
+          - { postgres: 16, alpine: "3.23" }
+          - { postgres: 17, alpine: "3.23" }
+          - { postgres: 18, alpine: "3.23" }
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v1
+        uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v1
+        uses: docker/setup-buildx-action@v3
 
       - name: Log in to DockerHub
-        uses: docker/login-action@v1
+        uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # Tags per Postgres major version (example for 15):
+      #   15               moving tag, default branch only (as before)
+      #   15-sha-1a2b3c4   every build, pinned to the git commit
+      #   15-20261208      nightly rebuild (fresh Alpine packages)
+      #   15-1.2.0, 15-1.2 git tag v1.2.0
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: loumaris/postgres-backup-s3
+          flavor: |
+            latest=false
+          tags: |
+            type=raw,value=${{ matrix.postgres }},enable={{is_default_branch}}
+            type=sha,format=short,prefix=${{ matrix.postgres }}-sha-
+            type=schedule,pattern={{date 'YYYYMMDD'}},prefix=${{ matrix.postgres }}-
+            type=semver,pattern={{version}},prefix=${{ matrix.postgres }}-
+            type=semver,pattern={{major}}.{{minor}},prefix=${{ matrix.postgres }}-
+
       - name: Build and push Docker image
-        uses: docker/build-push-action@v2
+        id: build
+        uses: docker/build-push-action@v6
         with:
           context: .
           push: true
-          tags: loumaris/postgres-backup-s3:${{ matrix.postgres }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             ALPINE_VERSION=${{ matrix.alpine }}
+            PG_VERSION=${{ matrix.postgres }}
           platforms: |
             linux/amd64
             linux/arm64
+
+      - name: Publish digest
+        run: |
+          {
+            echo "### Postgres ${{ matrix.postgres }}"
+            echo
+            echo "Digest: \`loumaris/postgres-backup-s3@${{ steps.build.outputs.digest }}\`"
+            echo
+            echo "Tags:"
+            echo '```'
+            echo "${{ steps.meta.outputs.tags }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
